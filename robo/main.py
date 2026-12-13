@@ -12,6 +12,7 @@ from config.config import (
 
 from modules.lote import executar_lotes
 from modules.catalogo import coletar_catalogo
+from modules.faturas import executar_faturas
 
 
 COMANDOS = (
@@ -28,7 +29,7 @@ COMANDOS = (
 
 
 # =====================================================
-# MENU E AJUDA
+# MENU PRINCIPAL
 # =====================================================
 
 def mostrar_ajuda() -> None:
@@ -41,28 +42,27 @@ def mostrar_ajuda() -> None:
     for comando in COMANDOS:
         print(f"  {comando}")
 
-    print("\nDigite 'sair' para encerrar.")
-    print("Exemplo: python main.py catalogo")
+    print("\nExemplo: python main.py faturas")
+    print("Digite 'sair' para encerrar.")
     print("=" * 45)
 
 
 # =====================================================
-# CONFIGURAÇÃO DE LOGS
+# CONFIGURAÇÃO DOS LOGS
 # =====================================================
 
 def configurar_logs(config: Configuracao) -> None:
-    """Registra eventos no terminal e em arquivo."""
+    """Configura logs no terminal e em arquivo."""
 
     config.PASTA_LOGS.mkdir(
         parents=True,
         exist_ok=True,
     )
 
-    logger_principal = logging.getLogger()
-    logger_principal.setLevel(logging.INFO)
+    logger = logging.getLogger()
+    logger.setLevel(logging.INFO)
 
-    # Evita criar os mesmos handlers várias vezes.
-    if logger_principal.handlers:
+    if logger.handlers:
         return
 
     formato = logging.Formatter(
@@ -76,21 +76,22 @@ def configurar_logs(config: Configuracao) -> None:
         backupCount=3,
         encoding="utf-8",
     )
+
     arquivo.setFormatter(formato)
 
     console = logging.StreamHandler()
     console.setFormatter(formato)
 
-    logger_principal.addHandler(arquivo)
-    logger_principal.addHandler(console)
+    logger.addHandler(arquivo)
+    logger.addHandler(console)
 
 
 # =====================================================
-# EXECUÇÃO DOS COMANDOS
+# EXECUÇÃO DOS MÓDULOS
 # =====================================================
 
 def executar_comando(comando: str) -> int:
-    """Executa o módulo solicitado pelo usuário."""
+    """Executa o comando informado."""
 
     comando = comando.strip().lower()
 
@@ -102,30 +103,38 @@ def executar_comando(comando: str) -> int:
     try:
         config = carregar_configuracao()
 
-        # Aula 01 - Configuração
+        # AULA 01 - CONFIGURAÇÕES
         if comando == "config":
             exibir_configuracao(config)
             return 0
 
         configurar_logs(config)
 
-        # Aulas 02, 03 e 04 - Lotes
+        # AULAS 02, 03 E 04 - LOTES
         if comando == "lote":
-            print("\nIniciando processamento dos lotes...")
+            print("\nProcessando lotes...")
 
             sucesso = executar_lotes(config)
 
             return 0 if sucesso else 1
 
-        # Aula 10 - Catálogo
+        # AULA 10 - CATÁLOGO
         if comando == "catalogo":
-            print("\nIniciando coleta do catálogo...")
+            print("\nColetando catálogo...")
 
             sucesso = coletar_catalogo(config)
 
             return 0 if sucesso else 1
 
-        # Módulos ainda não implementados
+        # AULA 11 - FATURAS PDF E EXCEL
+        if comando == "faturas":
+            print("\nProcessando faturas PDF...")
+
+            sucesso = executar_faturas(config)
+
+            return 0 if sucesso else 1
+
+        # MÓDULOS AINDA PENDENTES
         print(
             f"\nO módulo '{comando}' ainda não foi implementado."
         )
@@ -136,11 +145,12 @@ def executar_comando(comando: str) -> int:
         OSError,
         ValueError,
     ) as erro:
-        logging.getLogger(__name__).error(
-            "Erro durante execução: %s",
+        logging.error(
+            "Erro durante a execução: %s",
             erro,
         )
-        print(f"\nErro durante a execução: {erro}")
+
+        print(f"\nErro: {erro}")
         return 1
 
 
@@ -149,7 +159,7 @@ def executar_comando(comando: str) -> int:
 # =====================================================
 
 def menu_interativo() -> int:
-    """Permite executar o robô pelo menu."""
+    """Permite escolher comandos pelo terminal."""
 
     while True:
         mostrar_ajuda()
@@ -179,15 +189,14 @@ def menu_interativo() -> int:
 
 
 # =====================================================
-# FUNÇÃO PRINCIPAL
+# INÍCIO DO PROGRAMA
 # =====================================================
 
 def main() -> int:
-    """Ponto de entrada do programa."""
+    """Ponto de entrada principal do robô."""
 
     argumentos = sys.argv[1:]
 
-    # Sem argumentos, abre o menu.
     if not argumentos:
         return menu_interativo()
 
@@ -206,7 +215,7 @@ def main() -> int:
         return 1
 
     return executar_comando(
-        argumentos[0]
+        argumentos[0].lower()
     )
 
 
