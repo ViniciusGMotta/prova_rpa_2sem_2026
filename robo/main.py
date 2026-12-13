@@ -13,6 +13,7 @@ from config.config import (
 from modules.lote import executar_lotes
 from modules.catalogo import coletar_catalogo
 from modules.faturas import executar_faturas
+from modules.erp import executar_erp
 
 
 COMANDOS = (
@@ -28,12 +29,8 @@ COMANDOS = (
 )
 
 
-# =====================================================
-# MENU PRINCIPAL
-# =====================================================
-
 def mostrar_ajuda() -> None:
-    """Mostra os comandos disponíveis."""
+    """Exibe os comandos disponíveis."""
 
     print("\n" + "=" * 45)
     print("RPA CONTAFACIL - MENU PRINCIPAL")
@@ -42,17 +39,13 @@ def mostrar_ajuda() -> None:
     for comando in COMANDOS:
         print(f"  {comando}")
 
-    print("\nExemplo: python main.py faturas")
+    print("\nExemplo: python main.py erp")
     print("Digite 'sair' para encerrar.")
     print("=" * 45)
 
 
-# =====================================================
-# CONFIGURAÇÃO DOS LOGS
-# =====================================================
-
 def configurar_logs(config: Configuracao) -> None:
-    """Configura logs no terminal e em arquivo."""
+    """Configura os logs do robô."""
 
     config.PASTA_LOGS.mkdir(
         parents=True,
@@ -76,7 +69,6 @@ def configurar_logs(config: Configuracao) -> None:
         backupCount=3,
         encoding="utf-8",
     )
-
     arquivo.setFormatter(formato)
 
     console = logging.StreamHandler()
@@ -86,57 +78,43 @@ def configurar_logs(config: Configuracao) -> None:
     logger.addHandler(console)
 
 
-# =====================================================
-# EXECUÇÃO DOS MÓDULOS
-# =====================================================
-
 def executar_comando(comando: str) -> int:
-    """Executa o comando informado."""
+    """Executa o módulo solicitado."""
 
     comando = comando.strip().lower()
 
     if comando not in COMANDOS:
-        print(f"\nComando desconhecido: {comando}")
+        print(f"Comando desconhecido: {comando}")
         mostrar_ajuda()
         return 1
 
     try:
         config = carregar_configuracao()
 
-        # AULA 01 - CONFIGURAÇÕES
         if comando == "config":
             exibir_configuracao(config)
             return 0
 
         configurar_logs(config)
 
-        # AULAS 02, 03 E 04 - LOTES
         if comando == "lote":
             print("\nProcessando lotes...")
+            return 0 if executar_lotes(config) else 1
 
-            sucesso = executar_lotes(config)
-
-            return 0 if sucesso else 1
-
-        # AULA 10 - CATÁLOGO
         if comando == "catalogo":
             print("\nColetando catálogo...")
+            return 0 if coletar_catalogo(config) else 1
 
-            sucesso = coletar_catalogo(config)
-
-            return 0 if sucesso else 1
-
-        # AULA 11 - FATURAS PDF E EXCEL
         if comando == "faturas":
-            print("\nProcessando faturas PDF...")
+            print("\nProcessando faturas...")
+            return 0 if executar_faturas(config) else 1
 
-            sucesso = executar_faturas(config)
+        if comando == "erp":
+            print("\nEnviando faturas ao ERP...")
+            return 0 if executar_erp(config) else 1
 
-            return 0 if sucesso else 1
-
-        # MÓDULOS AINDA PENDENTES
         print(
-            f"\nO módulo '{comando}' ainda não foi implementado."
+            f"O módulo '{comando}' ainda não foi implementado."
         )
         return 1
 
@@ -149,17 +127,12 @@ def executar_comando(comando: str) -> int:
             "Erro durante a execução: %s",
             erro,
         )
-
-        print(f"\nErro: {erro}")
+        print(f"Erro: {erro}")
         return 1
 
 
-# =====================================================
-# MENU INTERATIVO
-# =====================================================
-
 def menu_interativo() -> int:
-    """Permite escolher comandos pelo terminal."""
+    """Exibe o menu interativo."""
 
     while True:
         mostrar_ajuda()
@@ -174,7 +147,7 @@ def menu_interativo() -> int:
             return 0
 
         if comando in {"sair", "exit", "0"}:
-            print("\nRobô encerrado.")
+            print("Robô encerrado.")
             return 0
 
         if not comando:
@@ -188,12 +161,8 @@ def menu_interativo() -> int:
             )
 
 
-# =====================================================
-# INÍCIO DO PROGRAMA
-# =====================================================
-
 def main() -> int:
-    """Ponto de entrada principal do robô."""
+    """Inicia o programa."""
 
     argumentos = sys.argv[1:]
 
