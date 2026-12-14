@@ -6,43 +6,56 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
-import fitz
-import requests
+import pymupdf
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font
 
 from config.config import Configuracao
+from modules.cotacoes import obter_cotacoes
 
 
 logger = logging.getLogger(__name__)
 
 COLUNAS_FATURAS = [
-    "arquivo", "numero", "documento", "razao_social",
-    "categoria", "emissao", "vencimento", "moeda",
-    "valor_original", "cotacao", "valor_brl",
+    "arquivo",
+    "numero",
+    "documento",
+    "razao_social",
+    "categoria",
+    "emissao",
+    "vencimento",
+    "moeda",
+    "valor_original",
+    "cotacao",
+    "valor_brl",
     "email_contato",
 ]
 
-COLUNAS_PENDENCIAS = ["arquivo", "motivo"]
+COLUNAS_PENDENCIAS = [
+    "arquivo",
+    "motivo",
+]
 
 COLUNAS_RESUMO = [
-    "razao_social", "qtd_faturas", "total_brl",
+    "razao_social",
+    "qtd_faturas",
+    "total_brl",
 ]
 
 COLUNAS_ANOMALIAS = [
-    "arquivo", "tipo", "detalhe",
+    "arquivo",
+    "tipo",
+    "detalhe",
 ]
 
 CENTAVOS = Decimal("0.01")
 
 
 # =====================================================
-# FUNÇÕES AUXILIARES
+# EXTRAÇÃO E CONVERSÃO
 # =====================================================
 
 def encontrar(padrao: str, texto: str) -> str:
-    """Busca o primeiro grupo ou a expressão completa."""
-
     resultado = re.search(
         padrao,
         texto,
@@ -60,15 +73,13 @@ def encontrar(padrao: str, texto: str) -> str:
 
 
 def formatar_data(texto: str) -> str:
-    """Padroniza datas para dd/mm/aaaa."""
-
     for formato in ("%d/%m/%Y", "%Y-%m-%d"):
         try:
             data = datetime.strptime(
-                texto.strip(), formato
+                texto.strip(),
+                formato,
             )
             return data.strftime("%d/%m/%Y")
-
         except ValueError:
             continue
 
@@ -76,9 +87,11 @@ def formatar_data(texto: str) -> str:
 
 
 def converter_dinheiro(texto: str) -> Decimal:
-    """Converte dinheiro brasileiro ou internacional."""
-
-    valor = re.sub(r"[^\d,.\-]", "", texto)
+    valor = re.sub(
+        r"[^\d,.\-]",
+        "",
+        texto,
+    )
 
     if not valor:
         raise ValueError("Valor vazio")
@@ -95,33 +108,31 @@ def converter_dinheiro(texto: str) -> Decimal:
 
     try:
         resultado = Decimal(valor)
-
     except InvalidOperation as erro:
         raise ValueError(
             "Valor monetário inválido"
         ) from erro
 
     if not resultado.is_finite() or resultado <= 0:
-        raise ValueError("Valor monetário inválido")
+        raise ValueError(
+            "Valor monetário inválido"
+        )
 
     return resultado
 
 
 def normalizar_documento(documento: str) -> str:
-    """Mantém somente os números do documento."""
-
     return re.sub(r"\D", "", documento)
 
 
 def mascarar_documento(documento: str) -> str:
-    """Formata CNPJ e preserva NIF."""
-
     numeros = normalizar_documento(documento)
 
     if len(numeros) == 14:
         return (
-            f"{numeros[:2]}.{numeros[2:5]}.{numeros[5:8]}"
-            f"/{numeros[8:12]}-{numeros[12:]}"
+            f"{numeros[:2]}.{numeros[2:5]}."
+            f"{numeros[5:8]}/{numeros[8:12]}-"
+            f"{numeros[12:]}"
         )
 
     return numeros
@@ -132,8 +143,6 @@ def mascarar_documento(documento: str) -> str:
 # =====================================================
 
 def carregar_cadastro(caminho: Path) -> dict:
-    """Carrega o cadastro de fornecedores do Excel."""
-
     cadastro = {}
 
     livro = load_workbook(
@@ -172,27 +181,22 @@ def carregar_cadastro(caminho: Path) -> dict:
 
 
 # =====================================================
-# LEITURA DOS PDFS
+# PDFs
 # =====================================================
 
 def ler_pdf(caminho: Path) -> str:
-    """Extrai o texto de todas as páginas do PDF."""
-
-    documento = fitz.open(caminho)
+    documento = pymupdf.open(caminho)
 
     try:
         return "\n".join(
             pagina.get_text("text")
             for pagina in documento
         ).strip()
-
     finally:
         documento.close()
 
 
 def extrair_campos(texto: str) -> dict:
-    """Extrai informações dos diferentes layouts."""
-
     numero = encontrar(
         r"NF-\d{4}-\d{4,}",
         texto,
@@ -236,10 +240,8 @@ def extrair_campos(texto: str) -> dict:
     if valor:
         if re.search(r"\bUSD\b", valor, re.I):
             moeda = "USD"
-
         elif re.search(r"\bEUR\b", valor, re.I):
             moeda = "EUR"
-
         else:
             moeda = "BRL"
 
@@ -255,52 +257,7 @@ def extrair_campos(texto: str) -> dict:
 
 
 # =====================================================
-# API DE COTAÇÃO
-# =====================================================
-
-def buscar_cotacao(
-    moeda: str,
-    config: Configuracao,
-) -> Decimal:
-    """Obtém a cotação de venda bid na API local."""
-
-    if moeda == "BRL":
-        return Decimal("1")
-
-    urls = {
-        "USD": config.COTACAO_USD_URL,
-        "EUR": config.COTACAO_EUR_URL,
-    }
-
-    if moeda not in urls:
-        raise ValueError(
-            "Moeda não suportada"
-        )
-
-    resposta = requests.get(
-        urls[moeda],
-        timeout=config.TIMEOUT_SEGUNDOS,
-    )
-
-    resposta.raise_for_status()
-    dados = resposta.json()
-
-    chave = f"{moeda}BRL"
-
-    taxa = Decimal(
-        str(dados[chave]["bid"])
-    )
-
-    if not taxa.is_finite() or taxa <= 0:
-        raise ValueError(
-            "Cotação inválida"
-        )
-
-    return taxa
-
-
-# =====================================================
-# GERAÇÃO DO EXCEL
+# RELATÓRIO EXCEL
 # =====================================================
 
 def salvar_planilha(
@@ -309,8 +266,6 @@ def salvar_planilha(
     anomalias: list[dict],
     destino: Path,
 ) -> None:
-    """Gera o relatório Excel com quatro abas."""
-
     livro = Workbook()
     livro.remove(livro.active)
 
@@ -319,7 +274,6 @@ def salvar_planilha(
         colunas: list[str],
         registros: list[dict],
     ) -> None:
-
         aba = livro.create_sheet(nome)
         aba.append(colunas)
 
@@ -336,13 +290,12 @@ def salvar_planilha(
             celula.font = Font(bold=True)
 
         for coluna in aba.columns:
-            letra = coluna[0].column_letter
-
             largura = max(
                 len(str(celula.value or ""))
                 for celula in coluna
             )
 
+            letra = coluna[0].column_letter
             aba.column_dimensions[letra].width = min(
                 max(largura + 2, 14),
                 45,
@@ -373,9 +326,7 @@ def salvar_planilha(
             }
 
         resumo[nome]["qtd_faturas"] += 1
-        resumo[nome]["total_brl"] += (
-            fatura["valor_brl"]
-        )
+        resumo[nome]["total_brl"] += fatura["valor_brl"]
 
     resumo_ordenado = sorted(
         resumo.values(),
@@ -410,38 +361,41 @@ def salvar_planilha(
 # =====================================================
 
 def executar_faturas(config: Configuracao) -> bool:
-    """Lê os PDFs, valida fornecedores e gera Excel."""
+    """Processa PDFs e usa cotações consultadas em paralelo."""
 
     try:
         cadastro = carregar_cadastro(
             config.PASTA_DADOS / "fornecedores.xlsx"
         )
 
-    except (OSError, ValueError, KeyError) as erro:
+        cotacoes = obter_cotacoes(config)
+
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+    ) as erro:
         logger.error(
-            "Erro ao carregar fornecedores: %s",
+            "Erro ao preparar faturas: %s",
             erro,
         )
         return False
 
-    pasta = config.PASTA_DADOS / "faturas"
-    arquivos = sorted(
-        pasta.glob("*.pdf")
+    logger.info(
+        "Moedas disponíveis: %s",
+        ", ".join(sorted(cotacoes)),
     )
 
+    pasta = config.PASTA_DADOS / "faturas"
+    arquivos = sorted(pasta.glob("*.pdf"))
+
     if not arquivos:
-        logger.error(
-            "Nenhum PDF encontrado."
-        )
+        logger.error("Nenhum PDF encontrado.")
         return False
 
     faturas = []
     pendencias = []
     anomalias = []
-
-    cotacoes = {
-        "BRL": Decimal("1")
-    }
 
     for arquivo in arquivos:
         logger.info(
@@ -451,14 +405,11 @@ def executar_faturas(config: Configuracao) -> bool:
 
         try:
             texto = ler_pdf(arquivo)
-
-        except (OSError, RuntimeError, ValueError) as erro:
-            logger.warning(
-                "PDF ilegível %s: %s",
-                arquivo.name,
-                erro,
-            )
-
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+        ):
             pendencias.append({
                 "arquivo": arquivo.name,
                 "motivo": "ARQUIVO_ILEGIVEL",
@@ -484,18 +435,16 @@ def executar_faturas(config: Configuracao) -> bool:
         )
 
         ausentes = [
-            campo
-            for campo in obrigatorios
-            if not campos.get(campo)
+            nome
+            for nome in obrigatorios
+            if not campos.get(nome)
         ]
 
         if ausentes:
-            for campo in ausentes:
+            for nome in ausentes:
                 pendencias.append({
                     "arquivo": arquivo.name,
-                    "motivo": (
-                        f"CAMPO_AUSENTE:{campo}"
-                    ),
+                    "motivo": f"CAMPO_AUSENTE:{nome}",
                 })
             continue
 
@@ -503,9 +452,7 @@ def executar_faturas(config: Configuracao) -> bool:
             campos["documento"]
         )
 
-        fornecedor = cadastro.get(
-            documento
-        )
+        fornecedor = cadastro.get(documento)
 
         if fornecedor is None:
             pendencias.append({
@@ -539,9 +486,8 @@ def executar_faturas(config: Configuracao) -> bool:
                 )
 
             if moeda not in cotacoes:
-                cotacoes[moeda] = buscar_cotacao(
-                    moeda,
-                    config,
+                raise ValueError(
+                    f"Cotação indisponível: {moeda}"
                 )
 
             cotacao = cotacoes[moeda]
@@ -557,9 +503,7 @@ def executar_faturas(config: Configuracao) -> bool:
             ValueError,
             KeyError,
             InvalidOperation,
-            requests.RequestException,
         ) as erro:
-
             logger.warning(
                 "Fatura %s: %s",
                 arquivo.name,
@@ -596,11 +540,9 @@ def executar_faturas(config: Configuracao) -> bool:
         faturas.append(registro)
 
         if datetime.strptime(
-            vencimento,
-            "%d/%m/%Y",
+            vencimento, "%d/%m/%Y"
         ) < datetime.strptime(
-            emissao,
-            "%d/%m/%Y",
+            emissao, "%d/%m/%Y"
         ):
             anomalias.append({
                 "arquivo": arquivo.name,
@@ -649,8 +591,7 @@ def executar_faturas(config: Configuracao) -> bool:
     )
 
     destino = (
-        config.PASTA_SAIDA
-        / "relatorio_faturas.xlsx"
+        config.PASTA_SAIDA / "relatorio_faturas.xlsx"
     )
 
     try:
@@ -660,7 +601,6 @@ def executar_faturas(config: Configuracao) -> bool:
             anomalias,
             destino,
         )
-
     except OSError as erro:
         logger.error(
             "Erro ao salvar Excel: %s",

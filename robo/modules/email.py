@@ -1,8 +1,13 @@
 
 import csv
+import hashlib
+import json
 import logging
+import os
 import smtplib
+
 from collections import Counter
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -14,15 +19,16 @@ from config.config import Configuracao
 logger = logging.getLogger(__name__)
 
 
-def contar_csv(
-    caminho: Path,
-    coluna: str = "",
-) -> dict:
-    """Conta registros e, opcionalmente, valores de uma coluna."""
+# =============================================
+# LEITURA DOS RESULTADOS
+# =============================================
+
+def ler_csv(caminho: Path) -> list[dict]:
+    """Lê os registros de um CSV obrigatório."""
 
     if not caminho.is_file():
         raise FileNotFoundError(
-            f"Arquivo obrigatório não encontrado: {caminho.name}"
+            f"Arquivo não encontrado: {caminho.name}"
         )
 
     with caminho.open(
@@ -37,28 +43,11 @@ def contar_csv(
                 f"CSV sem cabeçalho: {caminho.name}"
             )
 
-        if coluna and coluna not in leitor.fieldnames:
-            raise ValueError(
-                f"Coluna {coluna} ausente em {caminho.name}"
-            )
-
-        registros = list(leitor)
-
-    if coluna:
-        return dict(
-            Counter(
-                str(registro.get(coluna) or "").strip()
-                for registro in registros
-            )
-        )
-
-    return {"total": len(registros)}
+        return list(leitor)
 
 
-def contar_planilha(
-    caminho: Path,
-) -> dict:
-    """Conta faturas, pendências e anomalias do relatório."""
+def ler_relatorio(caminho: Path) -> dict:
+    """Lê as abas relevantes do relatório Excel."""
 
     if not caminho.is_file():
         raise FileNotFoundError(
@@ -72,34 +61,44 @@ def contar_planilha(
     )
 
     try:
-        abas = {
-            "faturas": "faturas",
-            "pendencias": "pendencias",
-            "anomalias": "anomalias",
-        }
-
         resultado = {}
 
-        for chave, nome_aba in abas.items():
-            if nome_aba not in livro.sheetnames:
+        for nome in (
+            "faturas",
+            "pendencias",
+            "anomalias",
+        ):
+            if nome not in livro.sheetnames:
                 raise ValueError(
-                    f"Aba obrigatória não encontrada: {nome_aba}"
+                    f"Aba obrigatória ausente: {nome}"
                 )
 
-            aba = livro[nome_aba]
+            aba = livro[nome]
+            linhas = aba.iter_rows(values_only=True)
 
-            quantidade = sum(
-                1 for linha in aba.iter_rows(
-                    min_row=2,
-                    values_only=True,
-                )
-                if any(
+            cabecalho = [
+                str(campo)
+                for campo in next(linhas)
+            ]
+
+            registros = []
+
+            for valores in linhas:
+                if not any(
                     valor is not None
-                    for valor in linha
-                )
-            )
+                    for valor in valores
+                ):
+                    continue
 
-            resultado[chave] = quantidade
+                registros.append({
+                    coluna: str(valor) if valor is not None else ""
+                    for coluna, valor in zip(
+                        cabecalho,
+                        valores,
+                    )
+                })
+
+            resultado[nome] = registros
 
         return resultado
 
@@ -107,56 +106,92 @@ def contar_planilha(
         livro.close()
 
 
-def gerar_resumo(config: Configuracao) -> str:
-    """Monta o resumo a partir dos arquivos gerados."""
+def contar_status(
+    registros: list[dict],
+) -> dict:
+    """Conta os status presentes nos registros."""
+
+    return dict(
+        Counter(
+            str(item.get("status") or "").strip()
+            for item in registros
+        )
+    )
+
+
+# =============================================
+# RESUMO
+# =============================================
+
+def carregar_resultados(config: Configuracao) -> dict:
+    """Reúne os dados dos módulos anteriores."""
 
     pasta = config.PASTA_SAIDA
 
-    pagamentos = contar_csv(
-        pasta / "lote_resultado.csv",
-        "status",
+    dados = {
+        "pagamentos": ler_csv(
+            pasta / "lote_resultado.csv"
+        ),
+        "catalogo": ler_csv(
+            pasta / "catalogo.csv"
+        ),
+        "relatorio": ler_relatorio(
+            pasta / "relatorio_faturas.xlsx"
+        ),
+        "erp": ler_csv(
+            pasta / "lancamentos_erp.csv"
+        ),
+    }
+
+    portal = pasta / "portal_aprovacoes.csv"
+
+    if portal.is_file():
+        dados["portal"] = ler_csv(portal)
+    else:
+        dados["portal"] = None
+
+    return dados
+
+
+def gerar_resumo(
+    config: Configuracao,
+    dados: dict,
+) -> str:
+    """Monta o texto do e-mail."""
+
+    pagamentos = contar_status(
+        dados["pagamentos"]
     )
 
-    faturas = contar_planilha(
-        pasta / "relatorio_faturas.xlsx"
+    erp = contar_status(
+        dados["erp"]
     )
 
-    lancamentos = contar_csv(
-        pasta / "lancamentos_erp.csv",
-        "status",
+    portal = (
+        contar_status(dados["portal"])
+        if dados["portal"] is not None
+        else {}
     )
 
-    catalogo = contar_csv(
-        pasta / "catalogo.csv"
-    )
+    relatorio = dados["relatorio"]
 
-    # O portal será incorporado ao resumo
-    # quando o módulo Selenium estiver pronto.
-    caminho_portal = pasta / "portal_aprovacoes.csv"
-
-    if caminho_portal.is_file():
-        portal = contar_csv(
-            caminho_portal,
-            "status",
-        )
-
+    if dados["portal"] is None:
+        texto_portal = "Portal ainda não executado."
+    else:
         texto_portal = (
-            f"Aprovadas: {portal.get('APROVADO', 0)}\n"
+            f"Aprovadas: {portal.get('APROVADA', 0)}\n"
             f"Aguardando humano: "
             f"{portal.get('AGUARDANDO_HUMANO', 0)}"
         )
-    else:
-        texto_portal = (
-            "Portal ainda não executado."
-        )
 
-    mensagem = f"""
+    return f"""
 RPA ContaFacil - Resumo da execução
+
 Robô: {config.BOT_NAME}
 RA: {config.RA}
 
 ========================================
-1. PAGAMENTOS
+PAGAMENTOS
 ========================================
 Aprovados: {pagamentos.get('APROVADO', 0)}
 Auditoria: {pagamentos.get('AUDITORIA', 0)}
@@ -165,62 +200,208 @@ Erros críticos: {pagamentos.get('ERRO_CRITICO', 0)}
 Não processados: {pagamentos.get('NAO_PROCESSADO', 0)}
 
 ========================================
-2. FATURAS PDF
+FATURAS PDF
 ========================================
-Faturas válidas: {faturas['faturas']}
-Pendências: {faturas['pendencias']}
-Anomalias: {faturas['anomalias']}
+Faturas válidas: {len(relatorio['faturas'])}
+Pendências: {len(relatorio['pendencias'])}
+Anomalias: {len(relatorio['anomalias'])}
 
 ========================================
-3. LANÇAMENTOS NO ERP
+LANÇAMENTOS NO ERP
 ========================================
-Lançados nesta execução: {lancamentos.get('LANCADO', 0)}
-Já lançados: {lancamentos.get('JA_LANCADO', 0)}
-Falhas: {lancamentos.get('FALHA', 0)}
+Lançados: {erp.get('LANCADO', 0)}
+Já lançados: {erp.get('JA_LANCADO', 0)}
+Falhas: {erp.get('FALHA', 0)}
 
 ========================================
-4. CATÁLOGO
+CATÁLOGO
 ========================================
-Produtos coletados: {catalogo['total']}
+Produtos coletados: {len(dados['catalogo'])}
 
 ========================================
-5. PORTAL
+PORTAL DE FORNECEDORES
 ========================================
 {texto_portal}
 
-========================================
-RELATÓRIO ANEXADO
-========================================
-relatorio_faturas.xlsx
+Relatório anexado: relatorio_faturas.xlsx
 
 Mensagem automática do robô ContaFacil.
-"""
+""".strip()
 
-    return mensagem.strip()
 
+# =============================================
+# IDENTIFICAÇÃO DO RESUMO
+# =============================================
+
+def gerar_identificador(
+    config: Configuracao,
+    dados: dict,
+) -> str:
+    """
+    Identifica o conteúdo de um resumo.
+
+    LANCADO e JA_LANCADO representam uma
+    operação já confirmada e, por isso,
+    não provocam um novo e-mail.
+    """
+
+    erp_normalizado = []
+
+    for registro in dados["erp"]:
+        item = dict(registro)
+
+        if item.get("status") in {
+            "LANCADO",
+            "JA_LANCADO",
+        }:
+            item["status"] = "CONFIRMADO"
+
+        # Tentativas não alteram o resultado
+        # financeiro do resumo.
+        item.pop("tentativas", None)
+
+        erp_normalizado.append(item)
+
+    conteudo = {
+        "ra": config.RA,
+        "remetente": config.EMAIL_REMETENTE,
+        "destinatario": config.EMAIL_DESTINATARIO,
+        "pagamentos": dados["pagamentos"],
+        "catalogo": dados["catalogo"],
+        "relatorio": dados["relatorio"],
+        "erp": erp_normalizado,
+        "portal": dados["portal"],
+    }
+
+    texto = json.dumps(
+        conteudo,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+
+    return hashlib.sha256(
+        texto.encode("utf-8")
+    ).hexdigest()
+
+
+# =============================================
+# ESTADO PERSISTENTE
+# =============================================
+
+def carregar_estado(caminho: Path) -> dict:
+    """Lê o estado sem modificar os dados do ERP."""
+
+    if not caminho.exists():
+        return {}
+
+    with caminho.open(
+        "r",
+        encoding="utf-8",
+    ) as arquivo:
+        estado = json.load(arquivo)
+
+    if not isinstance(estado, dict):
+        raise ValueError(
+            "O estado.json precisa conter um objeto."
+        )
+
+    return estado
+
+
+def salvar_estado(
+    caminho: Path,
+    estado: dict,
+) -> None:
+    """Salva o estado usando arquivo temporário."""
+
+    caminho.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    temporario = caminho.with_suffix(".tmp")
+
+    with temporario.open(
+        "w",
+        encoding="utf-8",
+    ) as arquivo:
+        json.dump(
+            estado,
+            arquivo,
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    os.replace(
+        temporario,
+        caminho,
+    )
+
+
+# =============================================
+# ENVIO DO E-MAIL
+# =============================================
 
 def executar_email(config: Configuracao) -> bool:
-    """Envia o resumo por SMTP com o Excel anexado."""
+    """Envia o resumo apenas se ainda não foi enviado."""
 
-    if not config.EMAIL_REMETENTE:
+    if (
+        not config.EMAIL_REMETENTE
+        or not config.EMAIL_DESTINATARIO
+    ):
         logger.error(
-            "EMAIL_REMETENTE não configurado."
+            "Configure remetente e destinatário no .env."
         )
         return False
 
-    if not config.EMAIL_DESTINATARIO:
-        logger.error(
-            "EMAIL_DESTINATARIO não configurado."
-        )
-        return False
+    caminho_estado = (
+        config.PASTA_ESTADO / "estado.json"
+    )
 
-    relatorio = (
-        config.PASTA_SAIDA
-        / "relatorio_faturas.xlsx"
+    caminho_excel = (
+        config.PASTA_SAIDA / "relatorio_faturas.xlsx"
     )
 
     try:
-        texto = gerar_resumo(config)
+        dados = carregar_resultados(config)
+        resumo = gerar_resumo(config, dados)
+
+        identificador = gerar_identificador(
+            config,
+            dados,
+        )
+
+        estado = carregar_estado(caminho_estado)
+
+        controle_email = estado.get("email", {})
+
+        if not isinstance(controle_email, dict):
+            raise ValueError(
+                "Controle de e-mail inválido no estado."
+            )
+
+        envios = controle_email.get("envios", {})
+
+        if not isinstance(envios, dict):
+            raise ValueError(
+                "Histórico de e-mails inválido."
+            )
+
+        # Evita repetir o mesmo resumo.
+        if identificador in envios:
+            print("\nE-MAIL JÁ ENVIADO")
+            print(
+                "Resumo já confirmado anteriormente."
+            )
+            print(
+                "Nenhuma nova mensagem foi enviada."
+            )
+
+            logger.info(
+                "E-mail já enviado. Reenvio ignorado."
+            )
+
+            return True
 
         mensagem = EmailMessage()
 
@@ -230,9 +411,9 @@ def executar_email(config: Configuracao) -> bool:
             "[RPA ContaFacil] Resumo da execucao"
         )
 
-        mensagem.set_content(texto)
+        mensagem.set_content(resumo)
 
-        with relatorio.open("rb") as arquivo:
+        with caminho_excel.open("rb") as arquivo:
             mensagem.add_attachment(
                 arquivo.read(),
                 maintype="application",
@@ -264,6 +445,23 @@ def executar_email(config: Configuracao) -> bool:
 
             servidor.send_message(mensagem)
 
+        # O estado só é atualizado depois que
+        # o SMTP confirma a aceitação do envio.
+        envios[identificador] = {
+            "destinatario": config.EMAIL_DESTINATARIO,
+            "enviado_em": datetime.now(
+                timezone.utc
+            ).isoformat(),
+        }
+
+        controle_email["envios"] = envios
+        estado["email"] = controle_email
+
+        salvar_estado(
+            caminho_estado,
+            estado,
+        )
+
         print("\nEMAIL ENVIADO COM SUCESSO")
         print(
             f"Destinatário: {config.EMAIL_DESTINATARIO}"
@@ -274,7 +472,7 @@ def executar_email(config: Configuracao) -> bool:
         print("Anexo: relatorio_faturas.xlsx")
 
         logger.info(
-            "Resumo enviado via SMTP."
+            "Resumo enviado e registrado no estado."
         )
 
         return True
@@ -283,10 +481,13 @@ def executar_email(config: Configuracao) -> bool:
         OSError,
         ValueError,
         KeyError,
+        TypeError,
+        json.JSONDecodeError,
         smtplib.SMTPException,
     ) as erro:
+
         logger.error(
-            "Falha no envio do e-mail: %s",
+            "Erro no envio de e-mail: %s",
             erro,
         )
 
