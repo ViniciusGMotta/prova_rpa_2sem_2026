@@ -14,6 +14,7 @@ from modules.lote import executar_lotes
 from modules.catalogo import coletar_catalogo
 from modules.faturas import executar_faturas
 from modules.erp import executar_erp
+from modules.email import executar_email
 
 
 COMANDOS = (
@@ -30,7 +31,7 @@ COMANDOS = (
 
 
 def mostrar_ajuda() -> None:
-    """Exibe os comandos disponíveis."""
+    """Exibe o menu principal do robô."""
 
     print("\n" + "=" * 45)
     print("RPA CONTAFACIL - MENU PRINCIPAL")
@@ -39,13 +40,13 @@ def mostrar_ajuda() -> None:
     for comando in COMANDOS:
         print(f"  {comando}")
 
-    print("\nExemplo: python main.py erp")
+    print("\nExemplo: python main.py email")
     print("Digite 'sair' para encerrar.")
     print("=" * 45)
 
 
 def configurar_logs(config: Configuracao) -> None:
-    """Configura os logs do robô."""
+    """Configura logs no arquivo e no terminal."""
 
     config.PASTA_LOGS.mkdir(
         parents=True,
@@ -69,6 +70,7 @@ def configurar_logs(config: Configuracao) -> None:
         backupCount=3,
         encoding="utf-8",
     )
+
     arquivo.setFormatter(formato)
 
     console = logging.StreamHandler()
@@ -79,7 +81,7 @@ def configurar_logs(config: Configuracao) -> None:
 
 
 def executar_comando(comando: str) -> int:
-    """Executa o módulo solicitado."""
+    """Executa o módulo solicitado pelo usuário."""
 
     comando = comando.strip().lower()
 
@@ -106,13 +108,18 @@ def executar_comando(comando: str) -> int:
             return 0 if coletar_catalogo(config) else 1
 
         if comando == "faturas":
-            print("\nProcessando faturas...")
+            print("\nProcessando faturas PDF...")
             return 0 if executar_faturas(config) else 1
 
         if comando == "erp":
             print("\nEnviando faturas ao ERP...")
             return 0 if executar_erp(config) else 1
 
+        if comando == "email":
+            print("\nEnviando resumo por e-mail...")
+            return 0 if executar_email(config) else 1
+
+        # Etapas que ainda serão integradas.
         print(
             f"O módulo '{comando}' ainda não foi implementado."
         )
@@ -132,7 +139,7 @@ def executar_comando(comando: str) -> int:
 
 
 def menu_interativo() -> int:
-    """Exibe o menu interativo."""
+    """Permite escolher comandos pelo terminal."""
 
     while True:
         mostrar_ajuda()
@@ -162,7 +169,7 @@ def menu_interativo() -> int:
 
 
 def main() -> int:
-    """Inicia o programa."""
+    """Ponto de entrada do programa."""
 
     argumentos = sys.argv[1:]
 
