@@ -15,6 +15,7 @@ from modules.catalogo import coletar_catalogo
 from modules.faturas import executar_faturas
 from modules.erp import executar_erp
 from modules.email import executar_email
+from modules.desktop import executar_desktop
 
 
 COMANDOS = (
@@ -31,8 +32,6 @@ COMANDOS = (
 
 
 def mostrar_ajuda() -> None:
-    """Exibe o menu principal do robô."""
-
     print("\n" + "=" * 45)
     print("RPA CONTAFACIL - MENU PRINCIPAL")
     print("=" * 45)
@@ -40,14 +39,12 @@ def mostrar_ajuda() -> None:
     for comando in COMANDOS:
         print(f"  {comando}")
 
-    print("\nExemplo: python main.py email")
+    print("\nExemplo: python main.py desktop")
     print("Digite 'sair' para encerrar.")
     print("=" * 45)
 
 
 def configurar_logs(config: Configuracao) -> None:
-    """Configura logs no arquivo e no terminal."""
-
     config.PASTA_LOGS.mkdir(
         parents=True,
         exist_ok=True,
@@ -81,8 +78,6 @@ def configurar_logs(config: Configuracao) -> None:
 
 
 def executar_comando(comando: str) -> int:
-    """Executa o módulo solicitado pelo usuário."""
-
     comando = comando.strip().lower()
 
     if comando not in COMANDOS:
@@ -103,6 +98,10 @@ def executar_comando(comando: str) -> int:
             print("\nProcessando lotes...")
             return 0 if executar_lotes(config) else 1
 
+        if comando == "desktop":
+            print("\nExecutando ERP Desktop...")
+            return 0 if executar_desktop(config) else 1
+
         if comando == "catalogo":
             print("\nColetando catálogo...")
             return 0 if coletar_catalogo(config) else 1
@@ -119,7 +118,6 @@ def executar_comando(comando: str) -> int:
             print("\nEnviando resumo por e-mail...")
             return 0 if executar_email(config) else 1
 
-        # Etapas que ainda serão integradas.
         print(
             f"O módulo '{comando}' ainda não foi implementado."
         )
@@ -139,8 +137,6 @@ def executar_comando(comando: str) -> int:
 
 
 def menu_interativo() -> int:
-    """Permite escolher comandos pelo terminal."""
-
     while True:
         mostrar_ajuda()
 
@@ -157,29 +153,23 @@ def menu_interativo() -> int:
             print("Robô encerrado.")
             return 0
 
-        if not comando:
-            continue
+        if comando:
+            resultado = executar_comando(comando)
 
-        resultado = executar_comando(comando)
-
-        if resultado != 0:
-            print(
-                "\nO comando não foi concluído com sucesso."
-            )
+            if resultado != 0:
+                print(
+                    "\nO comando não foi concluído com sucesso."
+                )
 
 
 def main() -> int:
-    """Ponto de entrada do programa."""
-
     argumentos = sys.argv[1:]
 
     if not argumentos:
         return menu_interativo()
 
     if argumentos[0] in {
-        "-h",
-        "--help",
-        "ajuda",
+        "-h", "--help", "ajuda",
     }:
         mostrar_ajuda()
         return 0
