@@ -16,6 +16,7 @@ from modules.faturas import executar_faturas
 from modules.erp import executar_erp
 from modules.email import executar_email
 from modules.desktop import executar_desktop
+from modules.portal import executar_portal
 
 
 COMANDOS = (
@@ -39,7 +40,7 @@ def mostrar_ajuda() -> None:
     for comando in COMANDOS:
         print(f"  {comando}")
 
-    print("\nExemplo: python main.py desktop")
+    print("\nExemplo: python main.py portal")
     print("Digite 'sair' para encerrar.")
     print("=" * 45)
 
@@ -113,6 +114,10 @@ def executar_comando(comando: str) -> int:
         if comando == "erp":
             print("\nEnviando faturas ao ERP...")
             return 0 if executar_erp(config) else 1
+
+        if comando == "portal":
+            print("\nProcessando portal de fornecedores...")
+            return 0 if executar_portal(config) else 1
 
         if comando == "email":
             print("\nEnviando resumo por e-mail...")
