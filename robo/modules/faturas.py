@@ -51,9 +51,9 @@ COLUNAS_ANOMALIAS = [
 CENTAVOS = Decimal("0.01")
 
 
-# =====================================================
+# ==========================================
 # EXTRAÇÃO E CONVERSÃO
-# =====================================================
+# ==========================================
 
 def encontrar(padrao: str, texto: str) -> str:
     resultado = re.search(
@@ -138,9 +138,9 @@ def mascarar_documento(documento: str) -> str:
     return numeros
 
 
-# =====================================================
+# ==========================================
 # FORNECEDORES
-# =====================================================
+# ==========================================
 
 def carregar_cadastro(caminho: Path) -> dict:
     cadastro = {}
@@ -180,9 +180,9 @@ def carregar_cadastro(caminho: Path) -> dict:
     return cadastro
 
 
-# =====================================================
-# PDFs
-# =====================================================
+# ==========================================
+# LEITURA DOS PDFs
+# ==========================================
 
 def ler_pdf(caminho: Path) -> str:
     documento = pymupdf.open(caminho)
@@ -192,6 +192,7 @@ def ler_pdf(caminho: Path) -> str:
             pagina.get_text("text")
             for pagina in documento
         ).strip()
+
     finally:
         documento.close()
 
@@ -256,9 +257,9 @@ def extrair_campos(texto: str) -> dict:
     }
 
 
-# =====================================================
+# ==========================================
 # RELATÓRIO EXCEL
-# =====================================================
+# ==========================================
 
 def salvar_planilha(
     faturas: list[dict],
@@ -296,6 +297,7 @@ def salvar_planilha(
             )
 
             letra = coluna[0].column_letter
+
             aba.column_dimensions[letra].width = min(
                 max(largura + 2, 14),
                 45,
@@ -356,12 +358,12 @@ def salvar_planilha(
         livro.close()
 
 
-# =====================================================
+# ==========================================
 # PROCESSAMENTO PRINCIPAL
-# =====================================================
+# ==========================================
 
 def executar_faturas(config: Configuracao) -> bool:
-    """Processa PDFs e usa cotações consultadas em paralelo."""
+    """Processa os PDFs e gera o relatório Excel."""
 
     try:
         cadastro = carregar_cadastro(
@@ -405,6 +407,7 @@ def executar_faturas(config: Configuracao) -> bool:
 
         try:
             texto = ler_pdf(arquivo)
+
         except (
             OSError,
             RuntimeError,
@@ -442,10 +445,19 @@ def executar_faturas(config: Configuracao) -> bool:
 
         if ausentes:
             for nome in ausentes:
+                campo_saida = (
+                    "valor_original"
+                    if nome == "valor_texto"
+                    else nome
+                )
+
                 pendencias.append({
                     "arquivo": arquivo.name,
-                    "motivo": f"CAMPO_AUSENTE:{nome}",
+                    "motivo": (
+                        f"CAMPO_AUSENTE:{campo_saida}"
+                    ),
                 })
+
             continue
 
         documento = normalizar_documento(
@@ -514,6 +526,7 @@ def executar_faturas(config: Configuracao) -> bool:
                 "arquivo": arquivo.name,
                 "motivo": "DADOS_INVALIDOS",
             })
+
             continue
 
         registro = {
@@ -540,13 +553,15 @@ def executar_faturas(config: Configuracao) -> bool:
         faturas.append(registro)
 
         if datetime.strptime(
-            vencimento, "%d/%m/%Y"
+            vencimento,
+            "%d/%m/%Y",
         ) < datetime.strptime(
-            emissao, "%d/%m/%Y"
+            emissao,
+            "%d/%m/%Y",
         ):
             anomalias.append({
                 "arquivo": arquivo.name,
-                "tipo": "VENCIMENTO_ANTERIOR_EMISSAO",
+                "tipo": "VENCIMENTO_ANTES_EMISSAO",
                 "detalhe": campos["numero"],
             })
 
@@ -555,7 +570,7 @@ def executar_faturas(config: Configuracao) -> bool:
         ):
             anomalias.append({
                 "arquivo": arquivo.name,
-                "tipo": "ACIMA_LIMITE_ALCADA",
+                "tipo": "VALOR_ACIMA_ALCADA",
                 "detalhe": campos["numero"],
             })
 
@@ -601,6 +616,7 @@ def executar_faturas(config: Configuracao) -> bool:
             anomalias,
             destino,
         )
+
     except OSError as erro:
         logger.error(
             "Erro ao salvar Excel: %s",

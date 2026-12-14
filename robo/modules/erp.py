@@ -1,4 +1,6 @@
 
+"""Lançamento de faturas na API do ERP, com fila, retry e retomada."""
+
 import csv
 import json
 import logging
@@ -17,16 +19,12 @@ from config.config import Configuracao
 
 logger = logging.getLogger(__name__)
 
-COLUNAS = [
-    "numero",
-    "status",
-    "id_erp",
-    "tentativas",
-]
+COLUNAS = ["numero", "status", "id_erp", "tentativas"]
+STATUS_CONFIRMADOS = {"LANCADO", "JA_LANCADO"}
 
 
 def ler_faturas(caminho: Path) -> list[dict]:
-    """Lê as faturas válidas do relatório Excel."""
+    """Lê somente os campos exigidos pela API do ERP."""
 
     livro = load_workbook(
         caminho,
@@ -35,10 +33,21 @@ def ler_faturas(caminho: Path) -> list[dict]:
     )
 
     try:
-        aba = livro["faturas"]
+        if "faturas" not in livro.sheetnames:
+            raise ValueError(
+                "Aba 'faturas' não encontrada no relatório."
+            )
 
-        linhas = aba.iter_rows(values_only=True)
-        cabecalho = next(linhas)
+        linhas = livro["faturas"].iter_rows(
+            values_only=True
+        )
+
+        cabecalho = next(linhas, None)
+
+        if not cabecalho:
+            raise ValueError(
+                "Relatório de faturas sem cabeçalho."
+            )
 
         nomes = [
             str(coluna).strip()
@@ -58,6 +67,7 @@ def ler_faturas(caminho: Path) -> list[dict]:
             )
 
         faturas = []
+        numeros = set()
 
         for valores in linhas:
             registro = dict(zip(nomes, valores))
@@ -65,10 +75,33 @@ def ler_faturas(caminho: Path) -> list[dict]:
             if not registro.get("numero"):
                 continue
 
+            numero = str(
+                registro["numero"]
+            ).strip()
+
+            if numero in numeros:
+                raise ValueError(
+                    f"Número duplicado no relatório: {numero}"
+                )
+
+            numeros.add(numero)
+
+            campos = (
+                "documento",
+                "vencimento",
+                "valor_brl",
+            )
+
+            if any(
+                registro.get(campo) is None
+                for campo in campos
+            ):
+                raise ValueError(
+                    f"Fatura incompleta: {numero}"
+                )
+
             faturas.append({
-                "numero": str(
-                    registro["numero"]
-                ).strip(),
+                "numero": numero,
                 "documento": str(
                     registro["documento"]
                 ).strip(),
@@ -88,25 +121,27 @@ def ler_faturas(caminho: Path) -> list[dict]:
 
 
 def carregar_estado(caminho: Path) -> dict:
-    """Recupera lançamentos confirmados anteriormente."""
+    """Carrega os lançamentos confirmados anteriormente."""
 
-    if not caminho.exists():
+    if not caminho.is_file():
         return {}
 
     with caminho.open(
         "r",
         encoding="utf-8",
     ) as arquivo:
-        dados = json.load(arquivo)
+        estado = json.load(arquivo)
 
-    if not isinstance(dados, dict):
-        raise ValueError("Estado inválido.")
+    if not isinstance(estado, dict):
+        raise ValueError(
+            "estado.json deve conter um objeto JSON."
+        )
 
-    return dados
+    return estado
 
 
 def salvar_estado(caminho: Path, estado: dict) -> None:
-    """Salva o estado evitando escrita parcial."""
+    """Grava o estado usando um arquivo temporário."""
 
     caminho.parent.mkdir(
         parents=True,
@@ -115,28 +150,35 @@ def salvar_estado(caminho: Path, estado: dict) -> None:
 
     temporario = caminho.with_suffix(".tmp")
 
-    with temporario.open(
-        "w",
-        encoding="utf-8",
-    ) as arquivo:
-        json.dump(
-            estado,
-            arquivo,
-            indent=2,
-            ensure_ascii=False,
+    try:
+        with temporario.open(
+            "w",
+            encoding="utf-8",
+        ) as arquivo:
+            json.dump(
+                estado,
+                arquivo,
+                indent=2,
+                ensure_ascii=False,
+            )
+
+        os.replace(
+            temporario,
+            caminho,
         )
 
-    os.replace(temporario, caminho)
+    finally:
+        if temporario.exists():
+            temporario.unlink()
 
 
 def enviar_fatura(
     fatura: dict,
     config: Configuracao,
 ) -> dict:
-    """Envia uma fatura com retry para falhas temporárias."""
+    """Envia a fatura respeitando o limite de tentativas."""
 
     numero = fatura["numero"]
-    tentativas = 0
 
     resultado = {
         "numero": numero,
@@ -145,11 +187,16 @@ def enviar_fatura(
         "tentativas": 0,
     }
 
-    total_permitido = 1 + config.MAX_RETRIES
+    limite = int(config.MAX_RETRIES)
 
-    for tentativa in range(1, total_permitido + 1):
-        tentativas = tentativa
-        tentar_novamente = False
+    if limite < 1:
+        raise ValueError(
+            "MAX_RETRIES deve ser pelo menos 1."
+        )
+
+    for tentativa in range(1, limite + 1):
+        resultado["tentativas"] = tentativa
+        transitorio = False
 
         try:
             resposta = requests.post(
@@ -158,7 +205,7 @@ def enviar_fatura(
                 headers={
                     "Authorization": (
                         f"Bearer {config.ERP_TOKEN}"
-                    ),
+                    )
                 },
                 timeout=config.TIMEOUT_SEGUNDOS,
             )
@@ -172,8 +219,9 @@ def enviar_fatura(
                 )
 
                 logger.info(
-                    "Fatura %s lançada.",
+                    "Fatura %s lançada na tentativa %d.",
                     numero,
+                    tentativa,
                 )
                 break
 
@@ -188,23 +236,25 @@ def enviar_fatura(
 
             if resposta.status_code in (400, 401):
                 logger.error(
-                    "Erro definitivo %s na fatura %s.",
+                    "HTTP %d definitivo para %s.",
                     resposta.status_code,
                     numero,
                 )
                 break
 
             if resposta.status_code == 503:
-                tentar_novamente = True
+                transitorio = True
+
                 logger.warning(
-                    "ERP indisponível para %s. Tentativa %s.",
+                    "HTTP 503 para %s (tentativa %d/%d).",
                     numero,
                     tentativa,
+                    limite,
                 )
 
             else:
                 logger.error(
-                    "HTTP %s na fatura %s.",
+                    "HTTP %d para %s; sem retry.",
                     resposta.status_code,
                     numero,
                 )
@@ -214,27 +264,33 @@ def enviar_fatura(
             requests.Timeout,
             requests.ConnectionError,
         ) as erro:
-            tentar_novamente = True
+            transitorio = True
 
             logger.warning(
-                "Falha de conexão na fatura %s: %s",
+                "Conexão com ERP falhou para %s: %s.",
                 numero,
                 type(erro).__name__,
             )
 
-        except requests.RequestException as erro:
+        except (
+            requests.RequestException,
+            ValueError,
+        ) as erro:
             logger.error(
-                "Erro HTTP na fatura %s: %s",
+                "Falha definitiva em %s: %s.",
                 numero,
                 type(erro).__name__,
             )
             break
 
-        if tentar_novamente and tentativa < total_permitido:
-            atraso = min(2 ** (tentativa - 1), 8)
+        if transitorio and tentativa < limite:
+            atraso = min(
+                2 ** (tentativa - 1),
+                8,
+            )
+
             time.sleep(atraso)
 
-    resultado["tentativas"] = tentativas
     return resultado
 
 
@@ -242,7 +298,7 @@ def salvar_csv(
     resultados: list[dict],
     destino: Path,
 ) -> None:
-    """Grava o resultado de todos os lançamentos."""
+    """Salva os resultados em CSV."""
 
     destino.parent.mkdir(
         parents=True,
@@ -251,8 +307,8 @@ def salvar_csv(
 
     with destino.open(
         "w",
-        newline="",
         encoding="utf-8",
+        newline="",
     ) as arquivo:
         escritor = csv.DictWriter(
             arquivo,
@@ -264,7 +320,7 @@ def salvar_csv(
 
 
 def executar_erp(config: Configuracao) -> bool:
-    """Executa os lançamentos do Excel na API ERP."""
+    """Executa os lançamentos com dois workers."""
 
     if not config.ERP_TOKEN:
         logger.error(
@@ -272,27 +328,43 @@ def executar_erp(config: Configuracao) -> bool:
         )
         return False
 
-    caminho_excel = (
+    if config.MAX_RETRIES < 1:
+        logger.error(
+            "MAX_RETRIES deve ser pelo menos 1."
+        )
+        return False
+
+    excel = (
         config.PASTA_SAIDA / "relatorio_faturas.xlsx"
     )
 
-    destino_csv = (
+    csv_saida = (
         config.PASTA_SAIDA / "lancamentos_erp.csv"
     )
 
-    caminho_estado = (
+    estado_path = (
         config.PASTA_ESTADO / "estado.json"
     )
 
-    if not caminho_excel.exists():
+    if not excel.is_file():
         logger.error(
             "Relatório de faturas não encontrado."
         )
         return False
 
     try:
-        faturas = ler_faturas(caminho_excel)
-        estado = carregar_estado(caminho_estado)
+        faturas = ler_faturas(excel)
+        estado = carregar_estado(estado_path)
+
+        lancamentos = estado.setdefault(
+            "erp",
+            {},
+        )
+
+        if not isinstance(lancamentos, dict):
+            raise ValueError(
+                "Controle ERP inválido no estado.json."
+            )
 
     except (
         OSError,
@@ -307,30 +379,32 @@ def executar_erp(config: Configuracao) -> bool:
         )
         return False
 
-    resultados = {}
     fila = Queue()
     bloqueio = threading.Lock()
-
-    lancamentos_salvos = estado.setdefault(
-        "erp",
-        {},
-    )
+    resultados = {}
+    falha_interna = threading.Event()
 
     for fatura in faturas:
         numero = fatura["numero"]
+        anterior = lancamentos.get(numero)
 
-        if numero in lancamentos_salvos:
-            anterior = lancamentos_salvos[numero]
-
+        if (
+            isinstance(anterior, dict)
+            and anterior.get("status")
+            in STATUS_CONFIRMADOS
+        ):
             resultados[numero] = {
                 "numero": numero,
                 "status": "JA_LANCADO",
-                "id_erp": anterior.get("id_erp", ""),
+                "id_erp": anterior.get(
+                    "id_erp",
+                    "",
+                ),
                 "tentativas": 0,
             }
 
             logger.info(
-                "Fatura %s já confirmada no estado.",
+                "Fatura %s já confirmada no estado; sem POST.",
                 numero,
             )
 
@@ -338,7 +412,7 @@ def executar_erp(config: Configuracao) -> bool:
             fila.put(fatura)
 
     def trabalhador() -> None:
-        """Consome faturas da fila."""
+        """Processa os itens da fila."""
 
         while True:
             fatura = fila.get()
@@ -356,39 +430,51 @@ def executar_erp(config: Configuracao) -> bool:
                     numero = resultado["numero"]
                     resultados[numero] = resultado
 
-                    if resultado["status"] in {
-                        "LANCADO",
-                        "JA_LANCADO",
-                    }:
-                        lancamentos_salvos[numero] = {
+                    if (
+                        resultado["status"]
+                        in STATUS_CONFIRMADOS
+                    ):
+                        lancamentos[numero] = {
                             "id_erp": resultado["id_erp"],
                             "status": resultado["status"],
                         }
 
                         salvar_estado(
-                            caminho_estado,
+                            estado_path,
                             estado,
                         )
 
-            except Exception as erro:
-                logger.error(
-                    "Falha inesperada no processamento: %s",
-                    type(erro).__name__,
+            except Exception:
+                falha_interna.set()
+
+                logger.exception(
+                    "Falha interna na fatura %s.",
+                    (
+                        fatura.get("numero")
+                        if fatura
+                        else "?"
+                    ),
                 )
 
                 if fatura is not None:
                     with bloqueio:
-                        resultados[fatura["numero"]] = {
-                            "numero": fatura["numero"],
-                            "status": "FALHA",
-                            "id_erp": "",
-                            "tentativas": 0,
-                        }
+                        resultados.setdefault(
+                            fatura["numero"],
+                            {
+                                "numero": fatura["numero"],
+                                "status": "FALHA",
+                                "id_erp": "",
+                                "tentativas": 0,
+                            },
+                        )
 
             finally:
                 fila.task_done()
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    with ThreadPoolExecutor(
+        max_workers=2
+    ) as executor:
+
         trabalhadores = [
             executor.submit(trabalhador)
             for _ in range(2)
@@ -399,19 +485,20 @@ def executar_erp(config: Configuracao) -> bool:
 
         fila.join()
 
-        for trabalhador_futuro in trabalhadores:
-            trabalhador_futuro.result()
+        for futuro in trabalhadores:
+            futuro.result()
 
-    resultados_ordenados = [
+    ordenados = [
         resultados[fatura["numero"]]
         for fatura in faturas
     ]
 
     try:
         salvar_csv(
-            resultados_ordenados,
-            destino_csv,
+            ordenados,
+            csv_saida,
         )
+
     except OSError as erro:
         logger.error(
             "Erro ao salvar CSV do ERP: %s",
@@ -420,7 +507,7 @@ def executar_erp(config: Configuracao) -> bool:
         return False
 
     print("\nERP FINALIZADO")
-    print(f"Faturas: {len(resultados_ordenados)}")
+    print(f"Faturas: {len(ordenados)}")
 
     for status in (
         "LANCADO",
@@ -428,15 +515,20 @@ def executar_erp(config: Configuracao) -> bool:
         "FALHA",
     ):
         quantidade = sum(
-            item["status"] == status
-            for item in resultados_ordenados
+            linha["status"] == status
+            for linha in ordenados
         )
 
-        print(f"{status}: {quantidade}")
+        print(
+            f"{status}: {quantidade}"
+        )
 
-    print(f"Arquivo: {destino_csv}")
+    print(f"Arquivo: {csv_saida}")
 
-    return all(
-        item["status"] != "FALHA"
-        for item in resultados_ordenados
+    return (
+        not falha_interna.is_set()
+        and all(
+            linha["status"] != "FALHA"
+            for linha in ordenados
+        )
     )
